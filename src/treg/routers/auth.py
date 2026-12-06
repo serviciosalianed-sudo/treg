@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import hmac
 import re
-from urllib.parse import parse_qsl, urlencode, urlsplit
+from urllib.parse import parse_qsl, unquote_plus, urlencode, urlsplit
 
 from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, Cookie, Depends, Form, Header, HTTPException, Query, Request, Response
@@ -28,7 +30,12 @@ from ..domain.identity import mcp_oauth
 from ..domain.identity import session as sess
 from ..domain.identity.access import require_identity, require_person
 from ..models import User
-from .auth_helpers import _is_https, _remember_oauth_return, _same_origin, require_managed_cli
+from .auth_helpers import (
+    _is_https, _remember_oauth_return, _same_origin, require_managed_cli, trusted_public_base,
+)
+from .signup_cookies import (
+    REFERRAL_COOKIE, _client_country, _remember_partner_code, _take_affiliate_click, _take_partner_code,
+)
 
 app = APIRouter()
 email_router = app
@@ -212,7 +219,7 @@ _AUTH_HEAD = (
     "transition:opacity .18s var(--ease),transform .12s var(--ease-out)}"
     ".pbtn:hover{opacity:.88}.pbtn:active{transform:scale(.98)}"
     "@media (prefers-reduced-motion:reduce){*{transition:none!important}}"
-    '</style><script src="/adtrack.js" defer></script></head>'
+    '</style><script src="/click-id.js" defer></script></head>'
 )
 
 # Same geometry as src/treg/web/favicon.svg and the dashboard's BrandMark.vue.
@@ -232,10 +239,7 @@ def _login_callback_base(request: Request) -> str:
     cutover deploy, with its state cookie and provider registration both on the old name) must
     keep building the OLD host's callback. Any recognized alias Host therefore wins — in BOTH
     directions, so a login minted on treg.to also survives a TREG_PUBLIC_URL rollback."""
-    host = request.headers.get("host", "").split(":")[0].rstrip(".").lower()
-    if host in get_settings().public_host_aliases:
-        return f"https://{host}"
-    return get_settings().public_url.rstrip("/")
+    return trusted_public_base(request)
 
 
 app = APIRouter()
@@ -304,6 +308,7 @@ def _arena_return_target(target: str) -> str:
         return ""
     if url.scheme or url.netloc or url.fragment or url.path not in {
         "/enrich-arena", "/enrich-arena/leaderboard", "/enrich-arena/people-search-bench", "/web-arena",
+        "/follower-analysis",
     }:
         return ""
     params = parse_qsl(url.query, keep_blank_values=True)
@@ -567,12 +572,14 @@ async def auth_cli_approve(
 
 
 @app.get("/login", include_in_schema=False)
-async def login_page(request: Request, cli: str = "", ad: str = "", treg_session: str = Cookie(default="")):
+async def login_page(request: Request, cli: str = "", ad: str = "", ref: str = "",
+                     treg_session: str = Cookie(default="")):
     """The universal sign-in page `treg login` opens: reuses an existing dashboard session with one
     click ("Continue as …"), else offers every configured door — GitHub, Google, email one-time code.
     The email door is always present, so login works even with no OAuth app configured.
 
-    `ad` is the short install link's code (`architecture/ads-conversions.md`, "Capture")."""
+    `ad` is the short install link's code (`architecture/ads-conversions.md`, "Capture"). `ref` is
+    the partner code from `treg login --ref`, parked so the team made from this sign-in carries it."""
     if not cli:
         resp = RedirectResponse("/app" + ("?" + request.url.query if request.url.query else ""),
                                 status_code=302)  # preserve incoming attribution for the SPA
@@ -584,6 +591,7 @@ async def login_page(request: Request, cli: str = "", ad: str = "", treg_session
         resp = HTMLResponse(_login_page_html(
             cli, session_email=session_email,
             github=bool(s.github_client_id), google=bool(s.google_client_id)))
+    _remember_partner_code(resp, request, ref)
     restored, max_age = await signup.redeem_ad_link(ad)
     if restored and not request.cookies.get("treg_ad"):
         resp.set_cookie("treg_ad", restored, max_age=max_age, path="/", samesite="lax",
@@ -596,15 +604,14 @@ def _login_page_html(login_id: str, *, session_email: str | None, github: bool, 
     is HTML-escaped (it's the only other interpolated value)."""
     # A pairing-code block sits above everything: whichever door the user takes, approve() won't complete
     # the CLI handshake until the code shown in their own terminal is echoed back (phishing guard — a
-    # login they didn't start has no matching code). A `treg login` link carries the code in the URL
-    # fragment, so the JS swaps this input for a read-only display the user just visually confirms;
-    # the typed input remains the fallback for links without one. #orgpick is ALWAYS present (filled by loadOrgs when a
+    # login they didn't start has no matching code). The user always types the code: the page never
+    # takes it from the link, so a link alone can never carry a login through. #orgpick is ALWAYS present (filled by loadOrgs when a
     # session exists at load, and after the email door signs in). #doors holds the sign-in options; the
     # divider only shows when a session pre-exists.
     parts: list[str] = [
         '<div id="pcbox" class="pair"><label class="pklabel" for="paircode">Enter the code shown in your terminal</label>'
         '<input id="paircode" autocomplete="off" autocapitalize="characters" spellcheck="false" '
-        'inputmode="latin" placeholder="7F3K" maxlength="9"></div>',
+        'inputmode="latin" placeholder="7F3K" maxlength="9" autofocus></div>',
         '<div id="orgpick"></div>',
     ]
     # With a live session the doors are noise — the user is one click from done. Collapse them behind
@@ -693,7 +700,7 @@ _LOGIN_CSS = (
     ".team.primary .tm{color:var(--inverse-ink);opacity:.7}"
     ".pair{align-items:center;padding:16px;border-radius:16px;background:var(--panel2);text-align:center}"
     ".pklabel{font-size:12.5px;color:var(--muted)}"
-    "#paircode-show,#paircode{font-family:var(--mono);font-size:28px;font-weight:500;line-height:1.2;"
+    "#paircode{font-family:var(--mono);font-size:28px;font-weight:500;line-height:1.2;"
     "letter-spacing:.24em;text-indent:.24em;text-align:center;color:var(--ink);font-variant-numeric:tabular-nums}"
     "#paircode{min-height:52px;text-transform:uppercase;background:var(--surface)}"
     "#paircode::placeholder{color:var(--muted2);opacity:.5}"
@@ -704,15 +711,7 @@ _LOGIN_CSS = (
 # done() builds DOM via textContent (the email came over JSON — never trust it into innerHTML).
 _LOGIN_JS = """
 const LID='__LOGIN_ID__';
-// `treg login` puts the pairing code in the URL FRAGMENT (#code=…) — it never reaches the server on
-// the GET. When present, show it read-only for a visual match against the terminal instead of making
-// the user type it; approve() still sends it for full server-side validation. No fragment (an old CLI,
-// or a link someone stripped it from) → the typed-input fallback below stays.
-const PAIR=(()=>{const m=/[#&]code=([A-Za-z0-9-]{1,16})/.exec(location.hash||'');return m?m[1].toUpperCase():''})();
-if(PAIR){const box=document.getElementById('pcbox');if(box){box.innerHTML='';
- const l=document.createElement('div');l.className='pklabel';l.textContent='Check this code matches your terminal';box.appendChild(l);
- const c=document.createElement('div');c.id='paircode-show';c.textContent=PAIR;box.appendChild(c);}}
-const pairCode=()=>PAIR||((document.getElementById('paircode')||{}).value||'');
+const pairCode=()=>((document.getElementById('paircode')||{}).value||'');
 // Signed-in users see the doors collapsed behind the "use a different account" divider.
 function toggleDoors(){const d=document.getElementById('doors');if(!d)return;
  const open=d.style.display==='none';d.style.display=open?'':'none';
@@ -820,7 +819,7 @@ async def auth_me(
         identity = await auth_use_cases.current_identity(x_treg_token, treg_session)
     except auth_use_cases.IdentityLookupError as exc:
         raise HTTPException(status_code=401, detail="no session") from exc
-    out = {"email": identity.email, "is_superadmin": identity.is_superadmin, "onboarded": identity.onboarded,
+    out = {"email": identity.email, "onboarded": identity.onboarded,
            "github": identity.github, "avatar_url": images.public_url(identity.avatar_key),
            "uploads": images.enabled()}
     if (ich := _intercom_user_hash(identity.email)):
@@ -836,6 +835,7 @@ async def auth_logout(request: Request) -> JSONResponse:
     # request). Bind it to same-origin: reject a request whose Origin isn't treg's own.
     if not _same_origin(request):
         raise HTTPException(status_code=403, detail="cross-origin logout rejected")
+    await auth_use_cases.end_session(request.cookies.get(sess.COOKIE, ""))
     resp = JSONResponse({"ok": True})
     resp.delete_cookie(sess.COOKIE)
     return resp
@@ -941,6 +941,8 @@ _CONSENT_CSS = """
 .consent label{display:block;font-size:13px;font-weight:500;color:var(--ink);margin:0 0 6px}
 .consent select{width:100%;min-height:46px;padding:0 12px;border-radius:12px;font:14px var(--sans);
   background:var(--surface);color:var(--ink);border:1px solid var(--line2);margin-bottom:18px}
+.consent .newteam{min-height:46px;padding:12px;border-radius:12px;font-size:13.5px;line-height:1.45;
+  box-sizing:border-box;background:var(--surface);color:var(--ink);border:1px solid var(--line2);margin:0 0 18px}
 .consent .row{display:flex;gap:10px}
 .consent button{flex:1;min-height:46px;padding:0 18px;border-radius:999px;font:500 14px var(--sans);cursor:pointer;
   border:1px solid var(--line2);background:var(--surface);color:var(--ink);
@@ -954,7 +956,7 @@ _CONSENT_CSS = """
 
 
 def _consent_page(*, client_name: str, client_uri: str, user_email: str, teams: list,
-                  hidden: dict, unverified: bool) -> HTMLResponse:
+                  hidden: dict, unverified: bool, scope: str, new_team: str = "") -> HTMLResponse:
     """The one place a human sees what they are granting — so it says it in words, not scopes.
 
     Deliberately plain about the two things that cost money or leak data: this client will be able to
@@ -985,8 +987,26 @@ def _consent_page(*, client_name: str, client_uri: str, user_email: str, teams: 
     fields = "".join(
         f'<input type="hidden" name="{_h.escape(k)}" value="{_h.escape(str(v))}"/>'
         for k, v in hidden.items())
+    held = mcp_oauth.mcp_permissions(scope)
+    grants = "".join(f"<li>{line}</li>" for perm, line in (
+        (mcp_oauth.CATALOG_SCOPE, "Search the catalog and read prices"),
+        (mcp_oauth.CALL_SCOPE, "Call tools on your team's behalf — <b>this spends the team's balance</b>"),
+        (mcp_oauth.CALL_SCOPE, "Use the API keys and connections your team has registered, without seeing them"),
+        (mcp_oauth.READ_SCOPE, "Read the team's balance, its own tools and the provider resources it owns"),
+    ) if perm in held)
+    if teams:
+        picker = (f'<label for="org_id">Which team?</label>'
+                  f'<select id="org_id" name="org_id" required>{opts}</select>')
+    else:
+        picker = ('<label>Team</label>'
+                  f'<p class="newteam">Allowing creates your team, <b>{_h.escape(new_team)}</b>. '
+                  'You can rename it in the dashboard.</p>'
+                  '<input type="hidden" name="org_id" value="0"/>')
     who = _h.escape(client_name or "An application")
     where = (f' <span class="who">({_h.escape(client_uri)})</span>' if client_uri else "")
+    back_to = urlsplit(str(hidden.get("redirect_uri") or "")).hostname or ""
+    destination = (f'<p class="who">Allowing sends you back to <b>{_h.escape(back_to)}</b></p>'
+                   if back_to else "")
     warn = ("" if not unverified else
             '<p class="fine"><b>This application registered itself.</b> treg has not reviewed it — '
             'only continue if you recognise it and started this yourself.</p>')
@@ -996,15 +1016,10 @@ def _consent_page(*, client_name: str, client_uri: str, user_email: str, teams: 
         f'{_BRAND}'
         f"<h1>{who} wants to use treg</h1>{where}"
         f'<p class="who">Signed in as {_h.escape(user_email)}</p>'
-        f'<ul class="grants">'
-        f"<li>Search the catalog and read prices</li>"
-        f"<li>Call tools on your team's behalf — <b>this spends the team's balance</b></li>"
-        f"<li>Use the API keys and connections your team has registered, without seeing them</li>"
-        f"<li>Read the team's balance</li>"
-        f"</ul>"
+        f'<ul class="grants">{grants}</ul>'
+        f"{destination}"
         f'<form method="post" action="/oauth/authorize">{fields}'
-        f'<label for="org_id">Which team?</label>'
-        f'<select id="org_id" name="org_id" required>{opts}</select>'
+        f"{picker}"
         f'<div class="row">'
         f'<button type="submit" name="decision" value="deny">Cancel</button>'
         f'<button type="submit" name="decision" value="allow" class="primary">Allow</button>'
@@ -1040,6 +1055,37 @@ def _sheets_consent_page(*, user_email: str, teams: list, hidden: dict) -> HTMLR
         f'<button type="submit" name="decision" value="allow" class="primary">Allow</button>'
         f"</div></form>"
         f'<p class="fine">You can revoke this at any time from your treg dashboard, or with Sign out in the add-on.</p>'
+        f"</div></div></body></html>")
+
+
+def _vendor_console_consent_page(*, user_email: str, teams: list, new_team: str,
+                                 hidden: dict) -> HTMLResponse:
+    """The consent page of the vendor console. No team picker: it reads who signed in and which
+    teams they belong to, and the vendor picks the team inside the console."""
+    import html as _h
+    fields = "".join(
+        f'<input type="hidden" name="{_h.escape(k)}" value="{_h.escape(str(v))}"/>'
+        for k, v in hidden.items())
+    teams_line = (f"Your teams: {', '.join(_h.escape(t['slug']) for t in teams)}." if teams else
+                  f"Continuing creates your team, <b>{_h.escape(new_team)}</b>. "
+                  "You can rename it in the dashboard.")
+    return HTMLResponse(
+        f"{_AUTH_HEAD.replace('</style>', _CONSENT_CSS + '</style>')}"
+        f'<body><div class="wrap"><div class="card consent">'
+        f'{_BRAND}'
+        f"<h1>Sign in to the treg vendor console</h1>"
+        f'<p class="who">Signed in as {_h.escape(user_email)}</p>'
+        f'<ul class="grants">'
+        f"<li>See your email address</li>"
+        f"<li>See your teams and your role in each (so you can apply for one of them)</li>"
+        f"</ul>"
+        f'<form method="post" action="/oauth/authorize">{fields}'
+        f'<input type="hidden" name="org_id" value="0"/>'
+        f'<div class="row">'
+        f'<button type="submit" name="decision" value="deny">Cancel</button>'
+        f'<button type="submit" name="decision" value="allow" class="primary">Continue</button>'
+        f"</div></form>"
+        f'<p class="fine">It cannot call tools, spend a balance or see your keys. {teams_line}</p>'
         f"</div></div></body></html>")
 
 
@@ -1120,18 +1166,23 @@ async def oauth_authorize(
         return {
             "client": {"client_id": view.client_id, "name": view.client_name,
                        "uri": view.client_uri, "kind": view.client_kind},
-            "redirect_uri": redirect_uri, "scope": scope, "resource": resource,
+            "redirect_uri": redirect_uri, "scope": view.scope, "resource": resource,
             "user": view.user_email,
             # The team picker. A person may belong to several, and which one this client may spend
             # from is a decision for the human here — not something resolved per call later.
             "teams": view.teams,
+            "new_team": view.new_team or None,
             "approve_with": "POST /oauth/authorize with the same parameters plus org_id",
         }
     if view.client_id == mcp_oauth.SHEETS_CLIENT_ID:
         return _sheets_consent_page(user_email=view.user_email, teams=view.teams, hidden=hidden)
+    if view.client_id == mcp_oauth.VENDOR_CONSOLE_CLIENT_ID:
+        return _vendor_console_consent_page(user_email=view.user_email, teams=view.teams,
+                                            new_team=view.new_team, hidden=hidden)
     return _consent_page(client_name=view.client_name, client_uri=view.client_uri,
                          user_email=view.user_email, teams=view.teams, hidden=hidden,
-                         unverified=(view.client_kind == "dcr"))
+                         unverified=(view.client_kind == "dcr"), scope=view.scope,
+                         new_team=view.new_team)
 
 
 @app.post("/oauth/authorize", include_in_schema=False)
@@ -1168,6 +1219,11 @@ async def oauth_authorize_approve(
             resource=resource,
             org_id=org_id,
             session_cookie=treg_session,
+            ad_cookie=request.cookies.get("treg_ad") or "",
+            utm_cookie=request.cookies.get("treg_utm") or "",
+            referral_cookie=request.cookies.get(REFERRAL_COOKIE) or "",
+            affiliate_cookie=_take_affiliate_click(request),
+            ref_code=_take_partner_code(request), client_country=_client_country(request),
         )
     except auth_use_cases.OAuthServerError as exc:
         return _oauth_server_failure(exc, redirect_uri, state)
@@ -1196,18 +1252,38 @@ async def oauth_revoke(token: str = Form(default="")) -> JSONResponse:
     return JSONResponse({"ok": True})
 
 
+def _basic_client_credentials(authorization: str) -> tuple[str, str] | None:
+    """`client_secret_basic` (RFC 6749 2.3.1): both halves are form-urlencoded before base64."""
+    scheme, _, value = authorization.partition(" ")
+    if scheme.lower() != "basic" or not value.strip():
+        return None
+    try:
+        decoded = base64.b64decode(value.strip(), validate=True).decode()
+    except (binascii.Error, UnicodeDecodeError):
+        return None
+    client_id, sep, secret = decoded.partition(":")
+    return (unquote_plus(client_id), unquote_plus(secret)) if sep else None
+
+
 @app.post("/oauth/token", include_in_schema=False)
 async def oauth_token(
     grant_type: str = Form(default=""), code: str = Form(default=""),
     redirect_uri: str = Form(default=""), client_id: str = Form(default=""),
     code_verifier: str = Form(default=""), resource: str = Form(default=""),
-    refresh_token: str = Form(default=""),
+    refresh_token: str = Form(default=""), client_secret: str = Form(default=""),
+    authorization: str = Header(default=""),
 ):
     """Exchange a code for an access token.
 
     Errors here are JSON, not redirects: this is a back-channel call from the client itself, and
     there is no browser to send anywhere.
     """
+    basic = _basic_client_credentials(authorization)
+    if basic is not None:
+        if (client_id and client_id != basic[0]) or client_secret:
+            return _oauth_json_error(auth_use_cases.OAuthServerError(
+                "invalid_request", "use one client authentication method"))
+        client_id, client_secret = basic
     try:
         token = await auth_use_cases.exchange_oauth_token(
             grant_type=grant_type,
@@ -1217,9 +1293,13 @@ async def oauth_token(
             code_verifier=code_verifier,
             resource=resource,
             refresh_token=refresh_token,
+            client_secret=client_secret,
         )
     except auth_use_cases.OAuthServerError as exc:
-        return _oauth_json_error(exc)
+        response = _oauth_json_error(exc)
+        if exc.error == "invalid_client" and basic is not None:
+            response.headers["WWW-Authenticate"] = 'Basic realm="treg"'
+        return response
     return JSONResponse(token, headers={"Cache-Control": "no-store", "Pragma": "no-cache"})
 
 
@@ -1312,6 +1392,18 @@ async def oauth_grant_set_team(family_id: str, body: GrantTeamIn,
         )
     except auth_use_cases.OAuthGrantError as exc:
         raise HTTPException(status_code=404, detail=exc.detail) from exc
+
+
+@app.get("/vendor-console/me", include_in_schema=False)
+async def vendor_console_me(authorization: str = Header(default="")) -> JSONResponse:
+    """Who signed in to the vendor console, and their teams. Only a vendor console token works
+    here, and it works nowhere else."""
+    bearer = authorization[7:].strip() if authorization[:7].lower() == "bearer " else ""
+    identity = await auth_use_cases.vendor_console_identity(bearer)
+    if identity is None:
+        raise HTTPException(status_code=401, detail="invalid or expired access token",
+                            headers={"WWW-Authenticate": 'Bearer error="invalid_token"'})
+    return JSONResponse(identity, headers={"Cache-Control": "no-store"})
 
 
 app = APIRouter()
