@@ -1,0 +1,9 @@
+.git
+.venv
+**/node_modules
+*.db
+.env
+.env.*
+docs/evidence
+marketing
+tests
