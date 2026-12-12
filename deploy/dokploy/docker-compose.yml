@@ -1,0 +1,45 @@
+# Dokploy (Docker Compose) deployment of your own registry. Secrets come from the environment only.
+# Reached by other apps over dokploy-network as http://treg:18790 ; publish a domain only for the dashboard.
+name: treg
+services:
+  treg:
+    build: { context: ../.., dockerfile: Dockerfile }
+    restart: unless-stopped
+    init: true
+    depends_on:
+      db: { condition: service_healthy }
+    environment:
+      PORT: "18790"
+      TREG_DATABASE_URL: postgresql+asyncpg://treg:${TREG_DB_PASSWORD}@db:5432/treg
+      TREG_SECRET_KEY: ${TREG_SECRET_KEY}
+      TREG_SESSION_SECRET: ${TREG_SESSION_SECRET}
+      TREG_PUBLIC_URL: ${TREG_PUBLIC_URL}
+      TREG_GITHUB_CLIENT_ID: ${TREG_GITHUB_CLIENT_ID:-}
+      TREG_GITHUB_CLIENT_SECRET: ${TREG_GITHUB_CLIENT_SECRET:-}
+      TREG_GOOGLE_CLIENT_ID: ${TREG_GOOGLE_CLIENT_ID:-}
+      TREG_GOOGLE_CLIENT_SECRET: ${TREG_GOOGLE_CLIENT_SECRET:-}
+      TREG_RESEND_API_KEY: ${TREG_RESEND_API_KEY:-}
+      TREG_EMAIL_FROM: ${TREG_EMAIL_FROM:-}
+    expose: ["18790"]
+    networks:
+      default: {}
+      dokploy-network:
+        aliases: [treg]
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: treg
+      POSTGRES_PASSWORD: ${TREG_DB_PASSWORD}
+      POSTGRES_DB: treg
+    volumes: [treg-db:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U treg -d treg"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+volumes:
+  treg-db:
+networks:
+  dokploy-network:
+    external: true
