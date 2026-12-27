@@ -214,6 +214,14 @@ def _app_version() -> str:
     return _app_version_cache[1]
 
 
+@app.get("/salud")
+async def salud() -> dict:
+    """Pulso interno para Dokploy y Filmy Flow: indica qué proveedores tienen clave sin mostrar valores."""
+    from .alihaned_guard import estado_salud
+
+    return estado_salud(get_settings())
+
+
 @app.get("/meta")
 async def meta() -> dict:
     """Open: what the dashboard needs to render correct, shareable snippets — the public proxy URL

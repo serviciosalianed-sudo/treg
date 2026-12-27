@@ -1,18 +1,20 @@
-# Deploy your own registry on Dokploy
+# Deploy your own registry on Dokploy (internal gateway)
 
 Use `docker-compose.yml` here (Compose type, repository root as source) or the root `Dockerfile` as an
-Application. The image runs `python -m treg upgrade` and then the server on `$PORT` (default 18790).
+Application. The image runs `python -m treg upgrade` and then the server on `$PORT` (default `18790`).
 
-Variables to set in the Dokploy environment (never commit values):
+## Internal address (no public domain)
 
-| Variable | Notes |
-|---|---|
-| `TREG_DB_PASSWORD` | Password for the bundled Postgres service. |
-| `TREG_SECRET_KEY` | Fernet key that encrypts stored credentials. Generate once with `python -m treg keygen` and keep a copy: losing it makes stored credentials unreadable. |
-| `TREG_SESSION_SECRET` | Long random string that signs dashboard sessions. |
-| `TREG_PUBLIC_URL` | The public https address of the dashboard. |
-| Sign-in | At least one door is needed to open the dashboard: `TREG_GITHUB_CLIENT_ID`/`_SECRET`, `TREG_GOOGLE_CLIENT_ID`/`_SECRET`, or `TREG_RESEND_API_KEY` + `TREG_EMAIL_FROM`. |
+- Docker network: `dokploy-network` (external)
+- Alias: `treg`
+- Port: `18790`
+- Internal URL: **`http://treg:18790`**
+- Healthcheck: `GET http://treg:18790/salud` (never exposes keys)
 
-Apps on the same `dokploy-network` reach it at `http://treg:18790`. Publish a domain only if you want the
-dashboard reachable from a browser. After signing in, add the provider credentials in the dashboard and create
-an agent token for each app that will call it; apps send it in the `x-treg-token` header.
+Do **not** publish host ports or attach a public domain unless explicitly approved.
+
+## Safe defaults
+
+- `TREG_DRY_RUN=true` by default: `/call/*` validates auth and spend caps, never calls external paid APIs, and returns `dry_run: true` with `costo_real_usd: "0.0000"`.
+- Copy variable names from `.env.example` into Dokploy → Environment; never commit real values.
+- See [`docs/ALIHANED-TREG.md`](../../docs/ALIHANED-TREG.md) for endpoints, provider mapping, spend caps, and license details.

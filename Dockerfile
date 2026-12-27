@@ -19,6 +19,6 @@ RUN useradd --system --uid 10001 treg && chown -R treg /app
 USER treg
 EXPOSE 18790
 HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
-  CMD python -c "import os,urllib.request;urllib.request.urlopen('http://127.0.0.1:%s/meta'%os.environ.get('PORT','18790'),timeout=4)"
+  CMD python -c "import os,urllib.request;urllib.request.urlopen('http://127.0.0.1:%s/salud'%os.environ.get('PORT','18790'),timeout=4)"
 # Schema first (idempotent), then serve. Keys and URLs come from the environment, never from the image.
 CMD ["sh", "-c", "python -m treg upgrade && exec python -m treg"]

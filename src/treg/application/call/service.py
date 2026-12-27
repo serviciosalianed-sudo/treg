@@ -1803,6 +1803,35 @@ async def _execute_call(request: _ApplicationRequest, upstream_client: httpx.Asy
     if mk is not None and mk.metered:
         _set_caller_max_cost(request, mk)
 
+    # AliHaNeD: verificar topes diarios/mensuales por proveedor y modo prueba (dry_run)
+    # ANTES de reservar saldo, abrir credenciales o despachar tráfico saliente.
+    from ... import alihaned_guard
+
+    settings_actual = get_settings()
+    prov_guard = alihaned_guard.inferir_proveedor(
+        mk.provider if mk is not None else request.context.provider,
+        mk.endpoint_id if mk is not None else request.context.endpoint_id,
+        request.context.tool_name,
+        upstream_url,
+    )
+    est_guard = int(mk.estimate_micro or 0) if mk is not None else 0
+    if settings_actual.dry_run or alihaned_guard.limites_proveedor_micro(settings_actual, prov_guard) != (0, 0):
+        try:
+            await alihaned_guard.verificar_tope_proveedor(db, settings_actual, prov_guard, est_guard)
+        except CallFailure as exc:
+            _audit(exc.status_code, charged_micro=0, refused_by="cap", answered=False, failure=exc)
+            raise
+    if settings_actual.dry_run:
+        target_id = mk.endpoint_id if mk is not None else (request.context.endpoint_id or request.context.tool_name or rest)
+        request.state.call_audited = True
+        request.state.call_cost_micro = 0
+        return alihaned_guard.respuesta_modo_prueba(
+            provider=prov_guard,
+            endpoint_id=target_id,
+            method=request.method,
+            estimated_cost_micro=est_guard,
+        )
+
     async def _serve_overflow_instead(*, status: int, note: str, force_trigger: str, refusal,
                                       keep_refusal: bool = False) -> UpstreamResponse:
         """No direct answer exists (treg's own account is out, or its rate window is full) and no

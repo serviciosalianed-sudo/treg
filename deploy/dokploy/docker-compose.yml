@@ -1,11 +1,26 @@
-# Dokploy (Docker Compose) deployment of your own registry. Secrets come from the environment only.
-# Reached by other apps over dokploy-network as http://treg:18790 ; publish a domain only for the dashboard.
+# Dokploy (Docker Compose) deployment of Treg as an INTERNAL gateway (no public domain).
+# Reached by other apps on dokploy-network as http://treg:18790
+# Secrets and caps come from the environment only; NEVER commit real keys.
 name: treg
+
+x-logging: &default-logging
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
 services:
   treg:
+    <<: *default-logging
     build: { context: ../.., dockerfile: Dockerfile }
     restart: unless-stopped
     init: true
+    mem_limit: 512m
+    deploy:
+      resources:
+        limits:
+          memory: 512M
     depends_on:
       db: { condition: service_healthy }
     environment:
@@ -13,19 +28,55 @@ services:
       TREG_DATABASE_URL: postgresql+asyncpg://treg:${TREG_DB_PASSWORD}@db:5432/treg
       TREG_SECRET_KEY: ${TREG_SECRET_KEY}
       TREG_SESSION_SECRET: ${TREG_SESSION_SECRET}
-      TREG_PUBLIC_URL: ${TREG_PUBLIC_URL}
+      TREG_PUBLIC_URL: ${TREG_PUBLIC_URL:-http://treg:18790}
+      # Modo de prueba activo por defecto: no hace llamadas externas ni gasta saldo.
+      TREG_DRY_RUN: ${TREG_DRY_RUN:-true}
+      # Proveedores habilitados (solo nombres de variables; valores en Dokploy).
+      TREG_PLATFORM_PROVIDERS: ${TREG_PLATFORM_PROVIDERS:-}
+      TREG_PLATFORM_KEY_MINIMAX: ${TREG_PLATFORM_KEY_MINIMAX:-}
+      TREG_PLATFORM_KEY_FISHAUDIO: ${TREG_PLATFORM_KEY_FISHAUDIO:-}
+      TREG_PLATFORM_FISHAUDIO_WORKSPACE_ID: ${TREG_PLATFORM_FISHAUDIO_WORKSPACE_ID:-}
+      TREG_PLATFORM_KEY_GOOGLE_AI: ${TREG_PLATFORM_KEY_GOOGLE_AI:-}
+      TREG_PLATFORM_KEY_REPLICATE: ${TREG_PLATFORM_KEY_REPLICATE:-}
+      TREG_POSTIZ_CLIENT_ID: ${TREG_POSTIZ_CLIENT_ID:-}
+      TREG_POSTIZ_CLIENT_SECRET: ${TREG_POSTIZ_CLIENT_SECRET:-}
+      # Topes de gasto diarios y mensuales por proveedor (USD, 0 = sin tope).
+      TREG_PROVIDER_DAILY_CAP_USD: ${TREG_PROVIDER_DAILY_CAP_USD:-0}
+      TREG_PROVIDER_MONTHLY_CAP_USD: ${TREG_PROVIDER_MONTHLY_CAP_USD:-0}
+      TREG_CAP_DAILY_MINIMAX_USD: ${TREG_CAP_DAILY_MINIMAX_USD:-0}
+      TREG_CAP_MONTHLY_MINIMAX_USD: ${TREG_CAP_MONTHLY_MINIMAX_USD:-0}
+      TREG_CAP_DAILY_FISHAUDIO_USD: ${TREG_CAP_DAILY_FISHAUDIO_USD:-0}
+      TREG_CAP_MONTHLY_FISHAUDIO_USD: ${TREG_CAP_MONTHLY_FISHAUDIO_USD:-0}
+      TREG_CAP_DAILY_GOOGLE_AI_USD: ${TREG_CAP_DAILY_GOOGLE_AI_USD:-0}
+      TREG_CAP_MONTHLY_GOOGLE_AI_USD: ${TREG_CAP_MONTHLY_GOOGLE_AI_USD:-0}
+      TREG_CAP_DAILY_REPLICATE_USD: ${TREG_CAP_DAILY_REPLICATE_USD:-0}
+      TREG_CAP_MONTHLY_REPLICATE_USD: ${TREG_CAP_MONTHLY_REPLICATE_USD:-0}
+      TREG_CAP_DAILY_POSTIZ_USD: ${TREG_CAP_DAILY_POSTIZ_USD:-0}
+      TREG_CAP_MONTHLY_POSTIZ_USD: ${TREG_CAP_MONTHLY_POSTIZ_USD:-0}
+      TREG_PROVIDER_CAPS_JSON: ${TREG_PROVIDER_CAPS_JSON:-}
+      # Administración e inicio de sesión opcional (sin dominio público por defecto).
+      TREG_ADMIN_TOKEN: ${TREG_ADMIN_TOKEN:-}
       TREG_GITHUB_CLIENT_ID: ${TREG_GITHUB_CLIENT_ID:-}
       TREG_GITHUB_CLIENT_SECRET: ${TREG_GITHUB_CLIENT_SECRET:-}
       TREG_GOOGLE_CLIENT_ID: ${TREG_GOOGLE_CLIENT_ID:-}
       TREG_GOOGLE_CLIENT_SECRET: ${TREG_GOOGLE_CLIENT_SECRET:-}
       TREG_RESEND_API_KEY: ${TREG_RESEND_API_KEY:-}
       TREG_EMAIL_FROM: ${TREG_EMAIL_FROM:-}
+    # Sin `ports:` ni dominio público: solo accesible dentro de dokploy-network.
     expose: ["18790"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,urllib.request;urllib.request.urlopen('http://127.0.0.1:%s/salud'%os.environ.get('PORT','18790'),timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
     networks:
       default: {}
       dokploy-network:
         aliases: [treg]
+
   db:
+    <<: *default-logging
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
@@ -38,8 +89,10 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+
 volumes:
   treg-db:
+
 networks:
   dokploy-network:
     external: true
