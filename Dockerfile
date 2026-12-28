@@ -15,7 +15,11 @@ COPY pyproject.toml uv.lock README.md LICENSE hatch_build.py ./
 COPY src ./src
 COPY --from=dashboard /app/src/treg/web/dashboard ./src/treg/web/dashboard
 COPY --from=dashboard /app/src/treg/web/vendor ./src/treg/web/vendor
-RUN uv sync --locked --no-dev --extra server
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends gcc libc6-dev \
+  && uv sync --locked --no-dev --extra server \
+  && apt-get purge -y --auto-remove gcc libc6-dev \
+  && rm -rf /var/lib/apt/lists/*
 RUN useradd --system --uid 10001 treg && chown -R treg /app
 USER treg
 EXPOSE 18790
