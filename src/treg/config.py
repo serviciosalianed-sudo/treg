@@ -1821,6 +1821,52 @@ class Settings(BaseSettings):
         real (Postgres) deploy. So even a stray TREG_EMAIL_DEV_MODE=true in production can't leak codes."""
         return self.email_dev_mode and "sqlite" in self.database_url
 
+    # AliHaNeD: modo de prueba sin gasto y topes diarios/mensuales por proveedor (en USD).
+    # En compose de Dokploy `TREG_DRY_RUN` arranca en `true` por defecto.
+    dry_run: bool = False
+    provider_daily_cap_usd: float = Field(default=0.0, ge=0.0)
+    provider_monthly_cap_usd: float = Field(default=0.0, ge=0.0)
+    cap_daily_minimax_usd: float = Field(default=0.0, ge=0.0)
+    cap_monthly_minimax_usd: float = Field(default=0.0, ge=0.0)
+    cap_daily_fishaudio_usd: float = Field(default=0.0, ge=0.0)
+    cap_monthly_fishaudio_usd: float = Field(default=0.0, ge=0.0)
+    cap_daily_google_ai_usd: float = Field(default=0.0, ge=0.0)
+    cap_monthly_google_ai_usd: float = Field(default=0.0, ge=0.0)
+    cap_daily_replicate_usd: float = Field(default=0.0, ge=0.0)
+    cap_monthly_replicate_usd: float = Field(default=0.0, ge=0.0)
+    cap_daily_postiz_usd: float = Field(default=0.0, ge=0.0)
+    cap_monthly_postiz_usd: float = Field(default=0.0, ge=0.0)
+    provider_caps_json: str = ""
+
+    @field_validator("provider_caps_json")
+    @classmethod
+    def _validate_provider_caps_json(cls, value: str) -> str:
+        from decimal import Decimal, InvalidOperation
+
+        if not (value or "").strip():
+            return value
+        try:
+            parsed = json.loads(value)
+        except ValueError as exc:
+            raise ValueError("TREG_PROVIDER_CAPS_JSON debe ser un objeto JSON válido.") from exc
+        if not isinstance(parsed, dict):
+            raise ValueError("TREG_PROVIDER_CAPS_JSON debe ser un objeto JSON.")
+        for prov_raw, conf in parsed.items():
+            if not isinstance(conf, dict):
+                raise ValueError(f"Configuración de tope inválida para {prov_raw!r}.")
+            claves_extra = set(conf.keys()) - {"daily_usd", "monthly_usd"}
+            if claves_extra:
+                raise ValueError(f"Claves no permitidas en tope de {prov_raw!r}: {sorted(claves_extra)}.")
+            for k in ("daily_usd", "monthly_usd"):
+                if k in conf:
+                    try:
+                        dec = Decimal(str(conf[k]))
+                    except (InvalidOperation, ValueError, TypeError) as exc:
+                        raise ValueError(f"Monto de tope USD inválido en {prov_raw!r}.{k}.") from exc
+                    if dec < 0:
+                        raise ValueError("Los topes de gasto USD no pueden ser negativos.")
+        return value
+
     # Transactional email via Resend (OTP sign-in codes + team invitations). Empty key = no real
     # send (dev mode still returns the code; prod without a key silently skips the send). From must
     # be a Resend-verified domain.

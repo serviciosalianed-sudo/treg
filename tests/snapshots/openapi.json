@@ -16228,6 +16228,27 @@
         "summary": "List Runs"
       }
     },
+    "/salud": {
+      "get": {
+        "description": "Pulso interno para Dokploy y Filmy Flow: indica qué proveedores tienen clave sin mostrar valores.",
+        "operationId": "salud_salud_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Salud Salud Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Salud"
+      }
+    },
     "/secrets": {
       "get": {
         "operationId": "list_secrets_secrets_get",

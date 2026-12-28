@@ -54,6 +54,7 @@ FAILURE_KINDS: dict[str, tuple[Blame, str]] = {
     "team_backpressure": ("treg", "treg_capacity"),
     "catalog_price_invalid": ("treg", "treg_error"),
     "platform_daily_cap_reached": ("caller", "caller_balance_or_cap"),
+    "provider_spend_cap_exceeded": ("caller", "caller_balance_or_cap"),
     "tag_budget_unavailable": ("treg", "treg_capacity"),
     "tag_cardinality_exceeded": ("caller", "caller_input"),
     "tag_blocked": ("caller", "caller_policy"),
