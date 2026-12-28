@@ -32,6 +32,15 @@
       "GET",
       "HEAD"
     ],
+    "name": "salud",
+    "path": "/salud"
+  },
+  {
+    "kind": "APIRoute",
+    "methods": [
+      "GET",
+      "HEAD"
+    ],
     "name": "meta",
     "path": "/meta"
   },

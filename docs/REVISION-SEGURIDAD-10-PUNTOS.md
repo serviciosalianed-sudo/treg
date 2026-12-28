@@ -1,6 +1,6 @@
 # Revisión de seguridad de 10 puntos — Treg (`treg`)
 
-> Base: `docs/seguridad/REVISION-SEGURIDAD-10-PUNTOS.md` de FilmyFlow (regla global del dueño, 2026-12-26).  
+> Base: regla de revisión de seguridad de 10 puntos de FilmyFlow (regla global del dueño, 2026-12-26).  
 > Rama revisada: `feat/salud-topes-y-dokploy` (basada en el PR en borrador `#2`, commit `a01f2bc`). Sin fusionar, sin desplegar y sin activar en Factory Video.
 
 | # | Punto | Estado | Evidencia breve |
