@@ -7,13 +7,14 @@ COPY src/treg/web ./src/treg/web
 COPY scripts/build-dashboard.sh ./scripts/build-dashboard.sh
 RUN bash scripts/build-dashboard.sh
 
-FROM python:3.13-slim-bookworm
+FROM python:3.12-slim-bookworm
 COPY --from=ghcr.io/astral-sh/uv:0.12.3 /uv /usr/local/bin/uv
-ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy PATH="/app/.venv/bin:$PATH" PORT=18790
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy PATH="/app/.venv/bin:$PATH" PORT=18790 TREG_DRY_RUN=true
 WORKDIR /app
 COPY pyproject.toml uv.lock README.md LICENSE hatch_build.py ./
 COPY src ./src
 COPY --from=dashboard /app/src/treg/web/dashboard ./src/treg/web/dashboard
+COPY --from=dashboard /app/src/treg/web/vendor ./src/treg/web/vendor
 RUN uv sync --locked --no-dev --extra server
 RUN useradd --system --uid 10001 treg && chown -R treg /app
 USER treg
